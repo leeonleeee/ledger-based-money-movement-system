@@ -20,7 +20,7 @@
     "typescript",
     "node"
   ],
-  "author": "",
+  "author": "Leon Lee",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
