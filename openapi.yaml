@@ -1,0 +1,987 @@
+openapi: 3.0.3
+info:
+  title: Ledger-Based Money Movement System API
+  description: |
+    A comprehensive double-entry accounting system for reliable money transfers between accounts.
+    
+    ## Features
+    - **Double-Entry Accounting**: Every transaction creates balanced ledger entries
+    - **Idempotency**: Transfers support idempotency keys to prevent duplicate transactions
+    - **Transaction States**: pending → settled/failed state machine
+    - **Balance Types**: settled, pending, and total balances
+    - **Reporting**: Daily reconciliation reports and account statements
+    
+    ## Money Representation
+    All monetary amounts are represented as integers in cents to avoid floating-point precision issues.
+    For example, $10.50 is represented as 1050 cents.
+    
+    ## Error Handling
+    All endpoints return a consistent error format with success boolean, error codes, and descriptive messages.
+  version: 1.0.0
+  contact:
+    name: Ledger API Support
+    email: support@ledger-api.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://localhost:3001
+    description: Development server
+
+paths:
+  /health:
+    get:
+      summary: Health check endpoint
+      description: Returns the health status of the API
+      tags:
+        - Health
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: "2025-10-01T14:30:00.000Z"
+
+  /api/accounts:
+    post:
+      summary: Create a new account
+      description: Creates a new account with the specified name and type
+      tags:
+        - Accounts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAccountRequest'
+            examples:
+              asset_account:
+                summary: Create an asset account
+                value:
+                  name: "Cash Account"
+                  type: "asset"
+              liability_account:
+                summary: Create a liability account
+                value:
+                  name: "Credit Card"
+                  type: "liability"
+      responses:
+        '201':
+          description: Account created successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    get:
+      summary: Get all accounts
+      description: Retrieves a list of all accounts in the system
+      tags:
+        - Accounts
+      responses:
+        '200':
+          description: List of accounts retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Account'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/accounts/{id}:
+    get:
+      summary: Get account by ID
+      description: Retrieves a specific account by its ID
+      tags:
+        - Accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Account ID
+          schema:
+            type: string
+            format: uuid
+            example: "123e4567-e89b-12d3-a456-426614174000"
+      responses:
+        '200':
+          description: Account retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Account'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/accounts/{id}/balance:
+    get:
+      summary: Get account balance
+      description: |
+        Retrieves the balance information for a specific account, including:
+        - Settled balance (from settled transactions only)
+        - Pending balance (from pending transactions)
+        - Total balance (settled + pending)
+      tags:
+        - Accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Account ID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Account balance retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AccountBalance'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/accounts/{id}/activity:
+    get:
+      summary: Get account activity
+      description: Retrieves the transaction activity for a specific account with pagination
+      tags:
+        - Accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Account ID
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          description: Maximum number of transactions to return
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          description: Number of transactions to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Account activity retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/LedgerEntry'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/transfers:
+    post:
+      summary: Create a money transfer
+      description: |
+        Creates a new money transfer between two accounts. The transfer is atomic and creates
+        balanced double-entry ledger entries. Supports idempotency to prevent duplicate transfers.
+      tags:
+        - Transfers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+            examples:
+              basic_transfer:
+                summary: Basic transfer
+                value:
+                  from_account_id: "123e4567-e89b-12d3-a456-426614174000"
+                  to_account_id: "987fcdeb-51a2-43d1-9f12-345678901234"
+                  amount: 10000
+                  description: "Payment for services"
+              idempotent_transfer:
+                summary: Transfer with idempotency key
+                value:
+                  from_account_id: "123e4567-e89b-12d3-a456-426614174000"
+                  to_account_id: "987fcdeb-51a2-43d1-9f12-345678901234"
+                  amount: 5000
+                  description: "Salary payment"
+                  idempotency_key: "salary-2025-10-01"
+      responses:
+        '201':
+          description: Transfer created successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TransferResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/transfers/{id}:
+    get:
+      summary: Get transaction by ID
+      description: Retrieves a specific transaction by its ID
+      tags:
+        - Transfers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Transaction ID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Transaction retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Transaction'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/transfers/{id}/settle:
+    post:
+      summary: Settle a pending transaction
+      description: |
+        Marks a pending transaction as settled. Only pending transactions can be settled.
+        This operation is irreversible.
+      tags:
+        - Transfers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Transaction ID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Transaction settled successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Transaction'
+        '400':
+          description: Invalid operation (transaction not pending)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+              example:
+                success: false
+                error:
+                  code: "INVALID_OPERATION"
+                  message: "Transaction is not in pending status"
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /api/transfers/{id}/fail:
+    post:
+      summary: Fail a pending transaction
+      description: |
+        Marks a pending transaction as failed. Only pending transactions can be failed.
+        This operation is irreversible.
+      tags:
+        - Transfers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Transaction ID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Transaction failed successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Transaction'
+        '400':
+          description: Invalid operation (transaction not pending)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /api/transfers/pending:
+    get:
+      summary: Get pending transactions
+      description: Retrieves all transactions that are currently in pending status
+      tags:
+        - Transfers
+      responses:
+        '200':
+          description: Pending transactions retrieved successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Transaction'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/reports/daily/{date}:
+    get:
+      summary: Generate daily reconciliation report
+      description: |
+        Generates a comprehensive daily report including account balances, transaction summaries,
+        and any detected discrepancies for the specified date.
+      tags:
+        - Reports
+      parameters:
+        - name: date
+          in: path
+          required: true
+          description: Date in YYYY-MM-DD format
+          schema:
+            type: string
+            format: date
+            pattern: '^\d{4}-\d{2}-\d{2}$'
+            example: "2025-10-01"
+      responses:
+        '200':
+          description: Daily report generated successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/DailyReport'
+        '400':
+          description: Invalid date format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+              example:
+                success: false
+                error:
+                  code: "VALIDATION_ERROR"
+                  message: "Date must be in YYYY-MM-DD format"
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/reports/statement/{accountId}:
+    get:
+      summary: Get account statement
+      description: |
+        Generates an account statement showing all transactions and balance changes
+        for the specified account within the given date range.
+      tags:
+        - Reports
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          description: Account ID
+          schema:
+            type: string
+            format: uuid
+        - name: from_date
+          in: query
+          required: true
+          description: Start date in YYYY-MM-DD format
+          schema:
+            type: string
+            format: date
+            pattern: '^\d{4}-\d{2}-\d{2}$'
+            example: "2025-10-01"
+        - name: to_date
+          in: query
+          required: true
+          description: End date in YYYY-MM-DD format
+          schema:
+            type: string
+            format: date
+            pattern: '^\d{4}-\d{2}-\d{2}$'
+            example: "2025-10-31"
+      responses:
+        '200':
+          description: Account statement generated successfully
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          account:
+                            $ref: '#/components/schemas/Account'
+                          transactions:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/Transaction'
+                          balance_summary:
+                            $ref: '#/components/schemas/AccountBalance'
+        '400':
+          description: Invalid date format or missing parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  schemas:
+    # Core entities
+    Account:
+      type: object
+      required:
+        - id
+        - name
+        - type
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique account identifier
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        name:
+          type: string
+          description: Human-readable account name
+          example: "Cash Account"
+          maxLength: 255
+        type:
+          $ref: '#/components/schemas/AccountType'
+        created_at:
+          type: string
+          format: date-time
+          description: Account creation timestamp
+          example: "2025-10-01T10:00:00.000Z"
+        updated_at:
+          type: string
+          format: date-time
+          description: Last update timestamp
+          example: "2025-10-01T10:00:00.000Z"
+
+    CreateAccountRequest:
+      type: object
+      required:
+        - name
+        - type
+      properties:
+        name:
+          type: string
+          description: Human-readable account name
+          example: "Cash Account"
+          maxLength: 255
+          minLength: 1
+        type:
+          $ref: '#/components/schemas/AccountType'
+
+    AccountType:
+      type: string
+      enum:
+        - asset
+        - liability
+        - equity
+        - revenue
+        - expense
+      description: |
+        Account type following standard accounting principles:
+        - **asset**: Resources owned (cash, receivables, inventory)
+        - **liability**: Debts owed (payables, loans)
+        - **equity**: Owner's stake in the business
+        - **revenue**: Income from operations
+        - **expense**: Costs of doing business
+      example: "asset"
+
+    Transaction:
+      type: object
+      required:
+        - id
+        - from_account_id
+        - to_account_id
+        - amount
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique transaction identifier
+          example: "987fcdeb-51a2-43d1-9f12-345678901234"
+        from_account_id:
+          type: string
+          format: uuid
+          description: Source account ID
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        to_account_id:
+          type: string
+          format: uuid
+          description: Destination account ID
+          example: "456e7890-e89b-12d3-a456-426614174001"
+        amount:
+          type: integer
+          description: Transfer amount in cents
+          example: 10000
+          minimum: 1
+        description:
+          type: string
+          description: Optional transaction description
+          example: "Payment for services"
+          maxLength: 500
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        idempotency_key:
+          type: string
+          description: Optional idempotency key to prevent duplicate transactions
+          example: "payment-2025-10-01-001"
+          maxLength: 255
+        created_at:
+          type: string
+          format: date-time
+          description: Transaction creation timestamp
+          example: "2025-10-01T14:30:00.000Z"
+        updated_at:
+          type: string
+          format: date-time
+          description: Last update timestamp
+          example: "2025-10-01T14:30:00.000Z"
+        settled_at:
+          type: string
+          format: date-time
+          description: Settlement timestamp (only for settled transactions)
+          example: "2025-10-01T14:35:00.000Z"
+          nullable: true
+
+    TransactionStatus:
+      type: string
+      enum:
+        - pending
+        - settled
+        - failed
+      description: |
+        Transaction lifecycle status:
+        - **pending**: Transaction created but not yet finalized
+        - **settled**: Transaction completed successfully
+        - **failed**: Transaction failed and will not be processed
+      example: "pending"
+
+    TransferRequest:
+      type: object
+      required:
+        - from_account_id
+        - to_account_id
+        - amount
+      properties:
+        from_account_id:
+          type: string
+          format: uuid
+          description: Source account ID
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        to_account_id:
+          type: string
+          format: uuid
+          description: Destination account ID
+          example: "456e7890-e89b-12d3-a456-426614174001"
+        amount:
+          type: integer
+          description: Transfer amount in cents (must be positive)
+          example: 10000
+          minimum: 1
+        description:
+          type: string
+          description: Optional transaction description
+          example: "Payment for services"
+          maxLength: 500
+        idempotency_key:
+          type: string
+          description: Optional idempotency key to prevent duplicate transactions
+          example: "payment-2025-10-01-001"
+          maxLength: 255
+
+    TransferResult:
+      type: object
+      required:
+        - transaction
+        - ledger_entries
+      properties:
+        transaction:
+          $ref: '#/components/schemas/Transaction'
+        ledger_entries:
+          type: array
+          description: Double-entry ledger entries created for this transfer
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+          minItems: 2
+          maxItems: 2
+
+    LedgerEntry:
+      type: object
+      required:
+        - id
+        - transaction_id
+        - account_id
+        - amount
+        - entry_type
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique ledger entry identifier
+          example: "abc12345-e89b-12d3-a456-426614174000"
+        transaction_id:
+          type: string
+          format: uuid
+          description: Associated transaction ID
+          example: "987fcdeb-51a2-43d1-9f12-345678901234"
+        account_id:
+          type: string
+          format: uuid
+          description: Account affected by this entry
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        amount:
+          type: integer
+          description: Entry amount in cents (positive for debits, negative for credits)
+          example: 10000
+        entry_type:
+          $ref: '#/components/schemas/EntryType'
+        created_at:
+          type: string
+          format: date-time
+          description: Entry creation timestamp
+          example: "2025-10-01T14:30:00.000Z"
+
+    EntryType:
+      type: string
+      enum:
+        - debit
+        - credit
+      description: |
+        Ledger entry type in double-entry accounting:
+        - **debit**: Increases assets/expenses, decreases liabilities/equity/revenue
+        - **credit**: Decreases assets/expenses, increases liabilities/equity/revenue
+      example: "debit"
+
+    AccountBalance:
+      type: object
+      required:
+        - account_id
+        - account_name
+        - account_type
+        - settled_balance
+        - pending_balance
+        - total_balance
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          description: Account identifier
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        account_name:
+          type: string
+          description: Account name
+          example: "Cash Account"
+        account_type:
+          $ref: '#/components/schemas/AccountType'
+        settled_balance:
+          type: integer
+          description: Balance from settled transactions only (in cents)
+          example: 50000
+        pending_balance:
+          type: integer
+          description: Balance from pending transactions (in cents)
+          example: 10000
+        total_balance:
+          type: integer
+          description: Total balance (settled + pending) in cents
+          example: 60000
+
+    DailyReport:
+      type: object
+      required:
+        - date
+        - account_balances
+        - transaction_summary
+        - discrepancies
+      properties:
+        date:
+          type: string
+          format: date
+          description: Report date
+          example: "2025-10-01"
+        account_balances:
+          type: array
+          description: Balance information for all accounts
+          items:
+            $ref: '#/components/schemas/AccountBalance'
+        transaction_summary:
+          type: object
+          required:
+            - total_transactions
+            - settled_transactions
+            - pending_transactions
+            - failed_transactions
+            - total_volume
+          properties:
+            total_transactions:
+              type: integer
+              description: Total number of transactions
+              example: 150
+            settled_transactions:
+              type: integer
+              description: Number of settled transactions
+              example: 120
+            pending_transactions:
+              type: integer
+              description: Number of pending transactions
+              example: 25
+            failed_transactions:
+              type: integer
+              description: Number of failed transactions
+              example: 5
+            total_volume:
+              type: integer
+              description: Total amount moved in cents
+              example: 1500000
+        discrepancies:
+          type: array
+          description: Any detected discrepancies
+          items:
+            $ref: '#/components/schemas/Discrepancy'
+
+    Discrepancy:
+      type: object
+      required:
+        - type
+        - description
+        - detected_at
+      properties:
+        type:
+          type: string
+          enum:
+            - late_arrival
+            - balance_mismatch
+            - missing_entry
+            - duplicate_entry
+          description: Type of discrepancy detected
+          example: "balance_mismatch"
+        description:
+          type: string
+          description: Human-readable description of the discrepancy
+          example: "Account balance does not match expected value"
+        transaction_id:
+          type: string
+          format: uuid
+          description: Related transaction ID (if applicable)
+          example: "987fcdeb-51a2-43d1-9f12-345678901234"
+        account_id:
+          type: string
+          format: uuid
+          description: Related account ID (if applicable)
+          example: "123e4567-e89b-12d3-a456-426614174000"
+        expected_amount:
+          type: integer
+          description: Expected amount in cents (if applicable)
+          example: 10000
+        actual_amount:
+          type: integer
+          description: Actual amount in cents (if applicable)
+          example: 9500
+        detected_at:
+          type: string
+          format: date-time
+          description: When the discrepancy was detected
+          example: "2025-10-01T15:00:00.000Z"
+
+    # API Response wrapper
+    ApiResponse:
+      type: object
+      required:
+        - success
+      properties:
+        success:
+          type: boolean
+          description: Indicates if the request was successful
+          example: true
+        data:
+          description: Response data (present on successful requests)
+        error:
+          $ref: '#/components/schemas/LedgerError'
+
+    LedgerError:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Error code for programmatic handling
+          example: "VALIDATION_ERROR"
+        message:
+          type: string
+          description: Human-readable error message
+          example: "Invalid account type"
+        details:
+          description: Additional error details (optional)
+
+  # Reusable response definitions
+  responses:
+    ValidationError:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ApiResponse'
+              - type: object
+                properties:
+                  success:
+                    example: false
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        example: "VALIDATION_ERROR"
+                      message:
+                        example: "Invalid input data"
+
+    NotFoundError:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ApiResponse'
+              - type: object
+                properties:
+                  success:
+                    example: false
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        example: "NOT_FOUND"
+                      message:
+                        example: "Resource not found"
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ApiResponse'
+              - type: object
+                properties:
+                  success:
+                    example: false
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        example: "INTERNAL_ERROR"
+                      message:
+                        example: "An unexpected error occurred"
+
+tags:
+  - name: Health
+    description: API health and status endpoints
+  - name: Accounts
+    description: Account management operations
+  - name: Transfers
+    description: Money transfer and transaction operations
+  - name: Reports
+    description: Reporting and reconciliation operations
